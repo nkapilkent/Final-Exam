@@ -1,0 +1,278 @@
+---
+title: "FMLA Final project"
+author: "Neetika Kapil"
+date: "2026-04-27"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r}
+#Required Packages
+
+library(tidyverse)
+library(caret)
+library(e1071)
+library(class)
+library(rpart)
+library(rpart.plot)
+library(pROC)
+library(cluster)
+library(factoextra)
+```
+
+```{r}
+#Load the Data
+bank <- read.csv("bank-full.csv", sep = ";", stringsAsFactors = FALSE)
+# Quick structure
+str(bank)
+summary(bank)
+```
+
+```{r}
+#Data Cleaning and conversions
+
+# Convert categorical variables
+cat_vars <- c("job", "marital", "education", "default", "housing",
+              "loan", "contact", "month", "poutcome")
+
+bank[cat_vars] <- lapply(bank[cat_vars], factor)
+
+# Convert target to factor
+bank$y <- factor(bank$y, levels = c("no", "yes"))
+
+# Check for missing values
+colSums(is.na(bank))
+# bank <- na.omit(bank)
+```
+```{r}
+#Train-Test Split
+set.seed(123)
+train_index <- createDataPartition(bank$y, p = 0.7, list = FALSE)
+train <- bank[train_index, ]
+test  <- bank[-train_index, ]
+```
+
+```{r}
+#Dummy Encoding for models
+dummies <- dummyVars(y ~ ., data = train)
+
+train_x <- predict(dummies, train)
+test_x  <- predict(dummies, test)
+
+train_y <- train$y
+test_y  <- test$y
+```
+
+```{r}
+#Remove duration
+train_x <- train_x[, colnames(train_x) != "duration"]
+test_x  <- test_x[, colnames(test_x) != "duration"]
+```
+
+```{r}
+#Remove near-zero variance predictors
+nzv <- nearZeroVar(train_x)
+train_x <- train_x[, -nzv]
+test_x  <- test_x[, -nzv]
+```
+
+
+```{r}
+#kNN Scaling
+preproc <- preProcess(train_x, method = c("center", "scale"))
+train_x_scaled <- predict(preproc, train_x)
+test_x_scaled  <- predict(preproc, test_x)
+```
+
+```{r}
+train_df2 <- data.frame(train_x, y = train_y)
+test_df2  <- data.frame(test_x,  y = test_y)
+
+```
+
+
+```{r}
+#Fitting logistic regression model
+logit_model <- glm(
+  y ~ ., 
+  data = train_df2, 
+  family = binomial,
+  control = list(maxit = 200)
+)
+
+#Predicting
+logit_prob <- predict(logit_model, newdata = test_df2, type = "response")
+logit_pred <- ifelse(logit_prob > 0.5, "yes", "no") %>% 
+  factor(levels = c("no", "yes"))
+
+# Evaluation
+logit_cm <- confusionMatrix(logit_pred, test_y, positive = "yes")
+
+# ROC-AUC
+# Ensure correct factor order
+test_y <- factor(test_y, levels = c("no","yes"))
+
+# ROC and AUC
+logit_roc <- roc(response = test_y, predictor = logit_prob)
+auc(logit_roc)
+
+```
+
+```{r}
+plot(logit_roc, col = "blue", main = "ROC Curve - Logistic Regression")
+
+```
+#Logistic Regression AUC is 0.7754
+```{r}
+#kNN
+knn_pred <- knn(train = train_x_scaled,
+                test  = test_x_scaled,
+                cl    = train_y,
+                k     = 15)
+
+knn_cm <- confusionMatrix(knn_pred, test_y, positive = "yes")
+knn_cm
+
+```
+```{r}
+# Convert predicted classes to numeric scores
+knn_scores <- ifelse(knn_pred == "yes", 1, 0)
+
+# Compute ROC and AUC
+knn_roc <- roc(response = test_y,
+               predictor = knn_scores,
+               levels = c("no", "yes"))
+
+auc(knn_roc)
+```
+#k-NN AUC = 0.578
+#It shows that kNN model has moderate discriminative ability.
+
+
+```{r}
+plot(knn_roc, col = "orange", main = "ROC Curve - kNN")
+
+```
+
+
+```{r}
+#Naive Bayes
+
+nb_model <- naiveBayes(x = train_x, y = train_y)
+nb_pred  <- predict(nb_model, newdata = test_x)
+
+nb_cm <- confusionMatrix(nb_pred, test_y, positive = "yes")
+```
+
+```{r}
+#ROC–AUC for Naive Bayes
+
+# Get predicted probabilities for the "yes" class
+nb_prob <- predict(nb_model, newdata = test_x, type = "raw")[, "yes"]
+
+# Compute ROC and AUC
+nb_roc <- roc(response = test_y,
+              predictor = nb_prob,
+              levels = c("no", "yes"))
+
+auc(nb_roc)
+
+```
+#Naive Bayes AUC is 0.7615
+
+```{r}
+plot(nb_roc, col = "red", main = "ROC Curve - Naive Bayes")
+
+```
+
+```{r}
+#Decision Tree
+tree_model <- rpart(y ~ ., data = train, method = "class")
+tree_pred  <- predict(tree_model, newdata = test, type = "class")
+
+tree_cm <- confusionMatrix(tree_pred, test_y, positive = "yes")
+rpart.plot(tree_model)
+
+```
+
+```{r}
+# Get predicted probabilities for the "yes" class
+tree_prob <- predict(tree_model, newdata = test, type = "prob")[, "yes"]
+
+# Compute ROC and AUC
+tree_roc <- roc(response = test_y,
+                predictor = tree_prob,
+                levels = c("no", "yes"))
+
+auc(tree_roc)
+```
+#Decision Tree AUC is 0.8562
+```{r}
+plot(tree_roc, col = "darkgreen", main = "ROC Curve - Decision Tree")
+  
+```
+```{r}
+# Combined ROC Curve for All Models
+plot(logit_roc, col = "blue", lwd = 2,
+     main = "ROC Curves for All Classification Models")
+
+plot(knn_roc,  col = "orange",   lwd = 2, add = TRUE)
+plot(nb_roc,   col = "red",      lwd = 2, add = TRUE)
+plot(tree_roc, col = "darkgreen", lwd = 2, add = TRUE)
+
+```
+
+
+```{r}
+#Comparision of all models
+
+model_summary <- data.frame(
+  Model       = c("Logistic Regression", "kNN", "Naive Bayes", "Decision Tree"),
+  Accuracy    = c(logit_cm$overall["Accuracy"],
+                  knn_cm$overall["Accuracy"],
+                  nb_cm$overall["Accuracy"],
+                  tree_cm$overall["Accuracy"]),
+  Sensitivity = c(logit_cm$byClass["Sensitivity"],
+                  knn_cm$byClass["Sensitivity"],
+                  nb_cm$byClass["Sensitivity"],
+                  tree_cm$byClass["Sensitivity"]),
+  Specificity = c(logit_cm$byClass["Specificity"],
+                  knn_cm$byClass["Specificity"],
+                  nb_cm$byClass["Specificity"],
+                  tree_cm$byClass["Specificity"])
+)
+model_summary
+
+```
+#Here,Decision Tree has the highest accuracy (0.9112),followed by Logistic Regression, kNN, and Naïve Bayes. This indicates that the Decision tree model is the most effective at correctly classifying both subscribing and non‑subscribing customers.
+
+
+
+```{r}
+#Clustering (k-means and Hierarchical)
+
+num_vars <- sapply(bank, is.numeric)
+bank_num <- bank[, num_vars]
+
+bank_num_scaled <- scale(bank_num)
+
+# k-means
+set.seed(123)
+kmeans_model <- kmeans(bank_num_scaled, centers = 4, nstart = 25)
+bank$cluster_kmeans <- factor(kmeans_model$cluster)
+
+# Hierarchical (sample for speed)
+sample_idx <- sample(1:nrow(bank_num_scaled), 2000)
+dist_mat <- dist(bank_num_scaled[sample_idx, ])
+hc <- hclust(dist_mat, method = "ward.D2")
+
+plot(hc, labels = FALSE, main = "Hierarchical Clustering")
+
+hc_groups <- cutree(hc, k = 4)
+table(hc_groups)
+
+```
+
+
+
